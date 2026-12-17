@@ -30,3 +30,5 @@ Inputs:
 - `sync_probe`: when true, runs the full LOS20 xpeng repo-sync measurement.
 
 This is an experiment. Do not commit credentials, signing keys, or private build keys to this repository.
+
+See [HANDOFF.md](HANDOFF.md) for the current experiment state and next steps.
