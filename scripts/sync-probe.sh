@@ -164,12 +164,13 @@ if [ "$missing" -ne 0 ]; then
 fi
 
 stage "archive sizing"
+# Stream the compressed archive into wc instead of materializing it. The probe
+# needs the compressed byte count, but writing another tens-of-GB file would
+# distort the disk measurement and could fill the runner.
 archive_start=$(date +%s)
-tar -C /android --exclude='./out' -cf - . 2>/dev/null | zstd -T4 -1 -q -o /tmp/source-sample.tar.zst
+archive_bytes=$(tar -C /android --exclude='./out' -cf - . 2>/dev/null | zstd -T4 -1 -q -c | wc -c)
 archive_end=$(date +%s)
-archive_bytes=$(stat -c%s /tmp/source-sample.tar.zst)
 report "source_tar_zstd_level1_bytes=$archive_bytes compress_seconds=$((archive_end-archive_start))"
-rm -f /tmp/source-sample.tar.zst
 
 stage "sync probe complete"
 report "sync_probe_complete=yes"
