@@ -162,7 +162,7 @@ speedtest_size_mb: default 256
 sync_probe: boolean
 ```
 
-Pushes to `main` run the probe with default settings (`remote=both`, `sync_probe=false`).
+The workflow is manual-only (`workflow_dispatch`) so pushes do not consume runner minutes. Defaults are `remote=both`, `speedtest_size_mb=256`, `sync_probe=false`.
 
 Sync probe behavior in `scripts/sync-probe.sh`:
 

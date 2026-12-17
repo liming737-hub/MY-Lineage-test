@@ -29,6 +29,8 @@ Inputs:
 - `speedtest_size_mb`: size of the temporary upload/download test file;
 - `sync_probe`: when true, runs the full LOS20 xpeng repo-sync measurement.
 
+The workflow is manual-only (`workflow_dispatch`) so documentation/commit pushes do not consume runner minutes.
+
 This is an experiment. Do not commit credentials, signing keys, or private build keys to this repository.
 
 See [HANDOFF.md](HANDOFF.md) for the current experiment state and next steps.
