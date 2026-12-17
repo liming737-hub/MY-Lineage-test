@@ -1,0 +1,272 @@
+name: Probe runner and cloud storage
+
+on:
+  workflow_dispatch:
+    inputs:
+      remote:
+        description: rclone remote(s) to speed-test
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - onedrive
+          - gpan
+      speedtest_size_mb:
+        description: Speed test size per remote in MiB
+        required: true
+        default: '256'
+      sync_probe:
+        description: Also run the LineageOS 20 xpeng repo sync probe
+        required: true
+        default: false
+        type: boolean
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RCLONE_VERSION: 1.76.1
+
+jobs:
+  probe:
+    name: Runner and storage probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Runner facts before cleanup
+        run: |
+          echo "=== cores"; nproc
+          echo "=== memory"; free -g
+          echo "=== disk"; df -h /
+          echo "=== host"; . /etc/os-release && echo "$PRETTY_NAME"
+          echo "=== biggest preinstalled directories"; sudo du -xhd1 /usr /opt 2>/dev/null | sort -h | tail -n 20 || true
+
+      - name: Install rclone
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/rclone/rclone/releases/download/v${RCLONE_VERSION}/rclone-v${RCLONE_VERSION}-linux-amd64.zip"
+          curl -fsSLO "https://github.com/rclone/rclone/releases/download/v${RCLONE_VERSION}/SHA256SUMS"
+          grep -m1 " rclone-v${RCLONE_VERSION}-linux-amd64.zip$" SHA256SUMS | sha256sum -c -
+          unzip -q "rclone-v${RCLONE_VERSION}-linux-amd64.zip"
+          install -m 0755 "rclone-v${RCLONE_VERSION}-linux-amd64/rclone" "$HOME/.local/bin/rclone"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          rclone version | head -n 3
+
+      - name: Configure rclone from Actions secret
+        env:
+          RCLONE_CONFIG: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RCLONE_CONFIG:-}" ]; then
+            echo "RCLONE_CONFIG secret is missing"
+            exit 1
+          fi
+          install -d -m 700 "$HOME/.config/rclone"
+          printf '%s\n' "$RCLONE_CONFIG" > "$HOME/.config/rclone/rclone.conf"
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+          echo "configured remotes:"
+          rclone listremotes
+
+      - name: Verify cloud remotes without listing private root folders
+        run: |
+          set -u
+          echo '# Probe results' > probe-results.md
+          echo >> probe-results.md
+          echo '## Remote connectivity and quota' >> probe-results.md
+          for remote in onedrive gpan; do
+            echo "=== $remote connectivity"
+            {
+              echo
+              echo "### \`$remote\`"
+              echo '```text'
+            } >> probe-results.md
+            if rclone about "$remote:" > /tmp/about.out 2>/tmp/about.err; then
+              cat /tmp/about.out
+              cat /tmp/about.out >> probe-results.md
+              echo '```' >> probe-results.md
+              if rclone mkdir "$remote:los20-xpeng-ci/probe" 2>/tmp/mkdir.err; then
+                echo "$remote probe directory OK"
+              else
+                echo "$remote probe directory FAILED"
+                cat /tmp/mkdir.err
+              fi
+            else
+              echo "$remote about FAILED"
+              cat /tmp/about.err
+              cat /tmp/about.err >> probe-results.md
+              echo '```' >> probe-results.md
+            fi
+          done
+
+      - name: Speed-test cloud storage from this GitHub runner
+        env:
+          REMOTE_CHOICE: ${{ inputs.remote || 'both' }}
+          SPEEDTEST_SIZE_MB: ${{ inputs.speedtest_size_mb || '256' }}
+        run: |
+          set -u
+          case "$SPEEDTEST_SIZE_MB" in ''|*[!0-9]*) echo "invalid SPEEDTEST_SIZE_MB=$SPEEDTEST_SIZE_MB"; exit 1;; esac
+          if [ "$SPEEDTEST_SIZE_MB" -lt 64 ]; then echo "use at least 64 MiB for a meaningful test"; exit 1; fi
+
+          tmp="$RUNNER_TEMP/speedtest-${SPEEDTEST_SIZE_MB}MiB.bin"
+          echo "creating ${SPEEDTEST_SIZE_MB}MiB random test file"
+          dd if=/dev/urandom of="$tmp" bs=1M count="$SPEEDTEST_SIZE_MB" status=none
+          expected_size=$(stat -c%s "$tmp")
+
+          {
+            echo
+            echo '## Speed test from GitHub Actions runner'
+            echo
+            echo '| remote | upload MiB/s | download MiB/s | size MiB | result |'
+            echo '|---|---:|---:|---:|---|'
+          } >> probe-results.md
+
+          calc_speed() {
+            awk -v mb="$1" -v start="$2" -v end="$3" 'BEGIN { ms=(end-start)/1000000; if (ms > 0) printf "%.2f", mb/(ms/1000); else print "n/a" }'
+          }
+
+          run_one() {
+            remote="$1"
+            testdir="${remote}:los20-xpeng-ci/probe/${GITHUB_RUN_ID}"
+            echo "=== speed test $remote"
+            rclone mkdir "$testdir" >/dev/null 2>&1 || true
+            up_start=$(date +%s%N)
+            up_ok=0
+            down_ok=0
+            if rclone copyto "$tmp" "$testdir/speedtest.bin" --transfers=1 --checkers=1 --stats=0s >/tmp/rclone-up.log 2>&1; then
+              up_end=$(date +%s%N)
+              up=$(calc_speed "$SPEEDTEST_SIZE_MB" "$up_start" "$up_end")
+              up_ok=1
+            else
+              up_end=$(date +%s%N)
+              up="fail"
+              cat /tmp/rclone-up.log
+            fi
+
+            rm -f "$tmp.down"
+            down_start=$(date +%s%N)
+            if [ "$up_ok" -eq 1 ] && rclone copyto "$testdir/speedtest.bin" "$tmp.down" --transfers=1 --checkers=1 --stats=0s >/tmp/rclone-down.log 2>&1; then
+              down_end=$(date +%s%N)
+              down=$(calc_speed "$SPEEDTEST_SIZE_MB" "$down_start" "$down_end")
+              actual_size=$(stat -c%s "$tmp.down" 2>/dev/null || echo 0)
+              if [ "$actual_size" = "$expected_size" ]; then
+                down_ok=1
+              else
+                down="$down bad-size"
+              fi
+            else
+              down_end=$(date +%s%N)
+              down="fail"
+              cat /tmp/rclone-down.log 2>/dev/null || true
+            fi
+
+            rclone deletefile "$testdir/speedtest.bin" >/dev/null 2>&1 || true
+            rm -f "$tmp.down"
+
+            result=ok
+            if [ "$up_ok" -ne 1 ] || [ "$down_ok" -ne 1 ]; then
+              result=failed
+            fi
+            echo "$remote upload=$up MiB/s download=$down MiB/s result=$result"
+            echo "| \`$remote\` | $up | $down | $SPEEDTEST_SIZE_MB | $result |" >> probe-results.md
+            return 0
+          }
+
+          case "$REMOTE_CHOICE" in
+            onedrive) remotes="onedrive" ;;
+            gpan) remotes="gpan" ;;
+            both) remotes="onedrive gpan" ;;
+            *) echo "invalid REMOTE_CHOICE=$REMOTE_CHOICE"; exit 1 ;;
+          esac
+
+          for remote in $remotes; do
+            run_one "$remote"
+          done
+          rm -f "$tmp"
+
+      - name: Free the runner disk
+        run: |
+          echo "=== before cleanup"; df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/cabal \
+            /opt/hostedtoolcache /usr/share/swift /opt/az /opt/microsoft \
+            /usr/local/aws-cli /usr/local/aws /usr/lib/google-cloud-sdk \
+            /usr/local/share/powershell /usr/share/miniconda /usr/lib/mono \
+            /opt/google/chrome /usr/local/share/boost /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/local/go /usr/share/gradle \
+            /usr/share/doc /usr/share/man /usr/share/info /usr/lib/llvm-* \
+            /opt/pipx /opt/stack
+          sudo docker system prune -af || true
+          sudo apt-get clean || true
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+          echo "=== after cleanup"; df -h /
+          {
+            echo
+            echo '## Runner disk after cleanup'
+            echo '```text'
+            df -h /
+            echo '```'
+          } >> probe-results.md
+
+      - name: Optional LineageOS 20 xpeng repo sync probe
+        if: inputs.sync_probe == true
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          chmod +x scripts/sync-probe.sh
+          docker run --rm -i \
+            -v "$GITHUB_WORKSPACE/scripts/sync-probe.sh:/sync-probe.sh:ro" \
+            -v "$GITHUB_WORKSPACE/artifacts:/artifacts" \
+            ubuntu:20.04 bash /sync-probe.sh
+
+      - name: Publish probe summary
+        if: always()
+        run: |
+          if [ -s probe-results.md ]; then
+            cat probe-results.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "probe-results.md missing" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -s artifacts/sync-report.txt ]; then
+            {
+              echo
+              echo '## LOS20 xpeng sync probe report'
+              echo '```text'
+              cat artifacts/sync-report.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -s artifacts/diagnostics.txt ]; then
+            {
+              echo
+              echo '## Sync probe diagnostics tail'
+              echo '```text'
+              tail -c 30000 artifacts/diagnostics.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload probe reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-reports-${{ github.run_number }}
+          path: |
+            probe-results.md
+            artifacts/sync-report.txt
+            artifacts/pinned-manifest.xml
+            artifacts/xpeng-local-manifest.xml
+            artifacts/diagnostics.txt
+          if-no-files-found: ignore
+          retention-days: 14
