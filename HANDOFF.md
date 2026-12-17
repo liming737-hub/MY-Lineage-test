@@ -184,19 +184,15 @@ The sync probe deliberately streams bulk output to `/artifacts/sync-probe.log` a
 
 ## 7. In-flight / pending work at handoff
 
-A manual run with `sync_probe=true` was dispatched:
+The first manual sync-probe run (`50122837510`) was accidentally cancelled when a documentation push briefly retriggered the workflow and the concurrency group cancelled the active run. The workflow has since been changed to `workflow_dispatch` only.
+
+Replacement run:
 
 ```text
-Run ID: 50122837510
-URL: https://github.com/liming737-hub/MY-Lineage-test/actions/runs/50122837510
-Commit: bf05d45d488b6ab60d86a0d1c9cc6181dcb721d0
-Inputs: remote=both, speedtest_size_mb=256, sync_probe=true
-```
-
-At handoff time it had completed the speed/cleanup steps and was inside:
-
-```text
-Optional LineageOS 20 xpeng repo sync probe
+Run ID: 50127736402
+URL: https://github.com/liming737-hub/MY-Lineage-test/actions/runs/50127736402
+Commit: 7c3a5c7
+Inputs: remote=both, speedtest_size_mb=64, sync_probe=true
 ```
 
 Next agent should first check that run’s completion status and download its artifacts:
