@@ -90,7 +90,7 @@ jobs:
             -v "$GITHUB_WORKSPACE/manifests:/manifests:ro" \
             -v "$RUNNER_TEMP/android:/android" \
             -v "$RUNNER_TEMP/build-artifacts:/artifacts" \
-            -v "$HOME/.config/rclone:/root/.config/rclone:ro" \
+            -v "$HOME/.config/rclone:/root/.config/rclone" \
             -v "$HOME/.local/bin/rclone:/usr/local/bin/rclone:ro" \
             -e RCLONE_REMOTE -e RUN_ID \
             ubuntu:20.04 bash /scripts/seed-source.sh
@@ -104,7 +104,7 @@ jobs:
             -v "$GITHUB_WORKSPACE/scripts:/scripts:ro" \
             -v "$RUNNER_TEMP/android:/android" \
             -v "$RUNNER_TEMP/build-artifacts:/artifacts" \
-            -v "$HOME/.config/rclone:/root/.config/rclone:ro" \
+            -v "$HOME/.config/rclone:/root/.config/rclone" \
             -v "$HOME/.local/bin/rclone:/usr/local/bin/rclone:ro" \
             -e RUN_MODE=incremental-check -e RESTORE_OUT=false \
             -e RCLONE_REMOTE -e RUN_ID \

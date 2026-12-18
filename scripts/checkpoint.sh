@@ -17,8 +17,8 @@ upload_source() {
   log "upload source snapshot -> $key"
   tar -C "$ANDROID_ROOT" --format=pax --exclude='./out' -cf - . \
     | zstd -T4 -1 -q -c \
-    | rclone rcat "$tmp" --transfers=1 --retries=3
-  rclone moveto "$tmp" "$key" --retries=3
+    | rclone rcat "$tmp" --transfers=1 --retries=20 --low-level-retries=20 --drive-chunk-size=64M
+  rclone moveto "$tmp" "$key" --retries=20 --low-level-retries=20
   log "source snapshot uploaded"
 }
 
@@ -26,7 +26,7 @@ restore_source() {
   local key
   key="$(source_key)"
   log "restore source snapshot <- $key"
-  rclone cat "$key" --retries=3 \
+  rclone cat "$key" --retries=20 --low-level-retries=20 \
     | zstd -d -q -c \
     | tar -C "$ANDROID_ROOT" -xf -
   log "source snapshot restored"
@@ -39,8 +39,8 @@ upload_out() {
   log "upload out checkpoint -> $key"
   tar -C "$ANDROID_ROOT" --format=pax -cf - out \
     | zstd -T4 -1 -q -c \
-    | rclone rcat "$tmp" --transfers=1 --retries=3
-  rclone moveto "$tmp" "$key" --retries=3
+    | rclone rcat "$tmp" --transfers=1 --retries=20 --low-level-retries=20 --drive-chunk-size=64M
+  rclone moveto "$tmp" "$key" --retries=20 --low-level-retries=20
   log "out checkpoint uploaded"
 }
 
@@ -48,7 +48,7 @@ restore_out() {
   local key
   key="$(out_key)"
   log "restore out checkpoint <- $key"
-  rclone cat "$key" --retries=3 \
+  rclone cat "$key" --retries=20 --low-level-retries=20 \
     | zstd -d -q -c \
     | tar -C "$ANDROID_ROOT" -xf -
   log "out checkpoint restored"

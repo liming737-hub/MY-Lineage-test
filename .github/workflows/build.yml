@@ -116,7 +116,7 @@ jobs:
             -v "$GITHUB_WORKSPACE/scripts:/scripts:ro" \
             -v "$RUNNER_TEMP/android:/android" \
             -v "$RUNNER_TEMP/build-artifacts:/artifacts" \
-            -v "$HOME/.config/rclone:/root/.config/rclone:ro" \
+            -v "$HOME/.config/rclone:/root/.config/rclone" \
             -v "$HOME/.local/bin/rclone:/usr/local/bin/rclone:ro" \
             -e RUN_BUILD -e RESTORE_OUT -e JOBS -e MAX_BUILD_MINUTES \
             -e RCLONE_REMOTE -e RUN_ID \
