@@ -438,4 +438,17 @@ Next concrete deliverable: validate the checkpoint round trip with `checkpoint-p
 - `.github/workflows/checkpoint-probe.yml` — manual-only workflow wrapping the above; installs checksum-verified rclone, writes the `RCLONE_CONFIG` secret to runner-local config, and never prints it.
 - `.github/workflows/build.yml` — draft for a bounded real build: restore source snapshot, optionally restore an `out` checkpoint, run `m -j2 bacon` under a hard timeout, stream a new `out` checkpoint, and upload final artifacts. **Not to be dispatched until explicitly approved.**
 
-Risk ordering after the sync probe: memory (OOM at `-j8`) is the primary risk, checkpoint throughput (~19 MiB/s means 30–60 min per large `out` checkpoint) is second, ninja incremental correctness after restore is third. Disk alone no longer blocks a bounded build.
+Checkpoint round-trip probe results (manual run `50328574089`, 1 GiB synthetic tree, `gpan`):
+
+```text
+source_bytes=1073741858
+upload_seconds=94
+download_seconds=34
+restored_bytes=1073741858
+manifest_match=yes
+checkpoint_probe_result=ok
+```
+
+The first attempt (`50327791045`) failed `manifest_match=no`: GNU tar's default format truncated mtimes from nanoseconds to whole seconds on restore. `scripts/checkpoint.sh` now uses `tar --format=pax` for both source and `out` uploads, which preserves nanosecond mtimes; the rerun passed with an exact size/mtime/symlink manifest match. Two ~1 GiB synthetic test objects remain under `gpan:los20-xpeng-ci/checkpoints/out-probe-*` and can be deleted later.
+
+Risk ordering after the sync and checkpoint probes: memory (OOM at `-j8`) is the primary risk, checkpoint throughput (effective ~11 MiB/s upload for a 1 GiB random-data stream, 34 s download) is second. Ninja incremental correctness is much more plausible now that mtimes survive a round trip exactly, but still needs a real-target test. Disk alone no longer blocks a bounded build.
