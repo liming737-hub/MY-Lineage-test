@@ -15,7 +15,7 @@ upload_source() {
   key="$(source_key)"
   tmp="${key}.tmp"
   log "upload source snapshot -> $key"
-  tar -C "$ANDROID_ROOT" --exclude='./out' -cf - . \
+  tar -C "$ANDROID_ROOT" --format=pax --exclude='./out' -cf - . \
     | zstd -T4 -1 -q -c \
     | rclone rcat "$tmp" --transfers=1 --retries=3
   rclone moveto "$tmp" "$key" --retries=3
@@ -37,7 +37,7 @@ upload_out() {
   key="$(out_key)"
   tmp="${key}.tmp"
   log "upload out checkpoint -> $key"
-  tar -C "$ANDROID_ROOT" -cf - out \
+  tar -C "$ANDROID_ROOT" --format=pax -cf - out \
     | zstd -T4 -1 -q -c \
     | rclone rcat "$tmp" --transfers=1 --retries=3
   rclone moveto "$tmp" "$key" --retries=3
