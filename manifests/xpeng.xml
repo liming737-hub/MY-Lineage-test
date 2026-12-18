@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <remote name="lineage" fetch="https://github.com/LineageOS" />
+  <remote name="muppets" fetch="https://github.com/TheMuppets" />
+
+  <project path="device/motorola/xpeng" name="android_device_motorola_xpeng" remote="lineage" revision="84f580698758929231b25aeb1fc908bc9a4f2bab" upstream="lineage-20" clone-depth="1" />
+  <project path="device/motorola/sm7325-common" name="android_device_motorola_sm7325-common" remote="lineage" revision="956208ac906f6cc88b094b98ddf7eaab9d18fa9d" upstream="lineage-20" clone-depth="1" />
+  <project path="kernel/motorola/sm7325" name="android_kernel_motorola_sm7325" remote="lineage" revision="d2f2552c6df6300fc8bd9cda64b0f0cbb0abdc8c" upstream="lineage-20" clone-depth="1" />
+  <project path="hardware/motorola" name="android_hardware_motorola" remote="lineage" revision="42a4d5f2097cbce932551ef104c8c2eb75e96582" upstream="lineage-20" clone-depth="1" />
+  <project path="system/qcom" name="android_system_qcom" remote="lineage" revision="ddd4779b4684d61dd63a6e71f3be00820ea831fd" upstream="lineage-20" clone-depth="1" />
+  <project path="vendor/motorola/xpeng" name="proprietary_vendor_motorola_xpeng" remote="muppets" revision="1855d4c8f8c76e3f3379d55433a7df972f1a10a0" upstream="lineage-20" clone-depth="1" />
+  <project path="vendor/motorola/sm7325-common" name="proprietary_vendor_motorola_sm7325-common" remote="muppets" revision="c156a65fb4af1d24e4fd3843c7e5e472f16aaba2" upstream="lineage-20" clone-depth="1" />
+</manifest>

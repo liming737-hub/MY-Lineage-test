@@ -45,7 +45,38 @@ df -h / | tee -a "$REPORT"
 free -h | tee -a "$REPORT"
 
 build_rc=0
-if [ "${RUN_BUILD:-false}" = true ]; then
+MODE="${RUN_MODE:-dry-run}"
+
+if [ "$MODE" = incremental-check ]; then
+  cd "$ROOT"
+  . build/envsetup.sh
+  lunch lineage_xpeng-userdebug || fail "lunch failed"
+
+  log "=== first small target build"
+  m -j2 libbase 2>&1 | tee -a "$REPORT" || fail "first libbase build failed"
+
+  log "=== uploading out checkpoint"
+  bash /scripts/checkpoint.sh upload-out || fail "out checkpoint upload failed"
+
+  log "=== wiping local out"
+  rm -rf "$ROOT/out"
+
+  log "=== restoring out checkpoint"
+  bash /scripts/checkpoint.sh restore-out || fail "out checkpoint restore failed"
+
+  log "=== second small target build"
+  m -j2 libbase 2>&1 | tee "$ARTIFACTS/incremental-second.log" || fail "second libbase build failed"
+
+  if grep -q "no work to do" "$ARTIFACTS/incremental-second.log"; then
+    log "incremental_no_work=yes"
+  else
+    log "incremental_no_work=no"
+  fi
+  log "=== state after incremental check"
+  df -h / | tee -a "$REPORT"
+  free -h | tee -a "$REPORT"
+  du -sh "$ROOT/out" 2>/dev/null | tee -a "$REPORT" || true
+elif [ "${RUN_BUILD:-false}" = true ]; then
   log "=== starting bounded bacon build"
   cd "$ROOT"
   . build/envsetup.sh
@@ -56,19 +87,19 @@ if [ "${RUN_BUILD:-false}" = true ]; then
   df -h / | tee -a "$REPORT"
   free -h | tee -a "$REPORT"
   du -sh "$ROOT/out" 2>/dev/null | tee -a "$REPORT" || true
+
+  log "=== uploading out checkpoint"
+  bash /scripts/checkpoint.sh upload-out || fail "out checkpoint upload failed"
+
+  if [ "$build_rc" -eq 0 ]; then
+    shopt -s nullglob
+    for zip in "$ROOT"/out/target/product/xpeng/lineage-20.0-*-UNOFFICIAL-xpeng.zip; do
+      rclone copyto "$zip" "$RCLONE_REMOTE:los20-xpeng-ci/releases/$(basename "$zip")" --retries=3 || true
+      log "uploaded release: $(basename "$zip")"
+    done
+  fi
 else
   log "=== dry run: skipping bacon"
-fi
-
-log "=== uploading out checkpoint"
-bash /scripts/checkpoint.sh upload-out || fail "out checkpoint upload failed"
-
-if [ "$build_rc" -eq 0 ] && [ "${RUN_BUILD:-false}" = true ]; then
-  shopt -s nullglob
-  for zip in "$ROOT"/out/target/product/xpeng/lineage-20.0-*-UNOFFICIAL-xpeng.zip; do
-    rclone copyto "$zip" "$RCLONE_REMOTE:los20-xpeng-ci/releases/$(basename "$zip")" --retries=3 || true
-    log "uploaded release: $(basename "$zip")"
-  done
 fi
 
 log "checkpoint_build_result=$build_rc"
