@@ -452,3 +452,36 @@ checkpoint_probe_result=ok
 The first attempt (`50327791045`) failed `manifest_match=no`: GNU tar's default format truncated mtimes from nanoseconds to whole seconds on restore. `scripts/checkpoint.sh` now uses `tar --format=pax` for both source and `out` uploads, which preserves nanosecond mtimes; the rerun passed with an exact size/mtime/symlink manifest match. Two ~1 GiB synthetic test objects remain under `gpan:los20-xpeng-ci/checkpoints/out-probe-*` and can be deleted later.
 
 Risk ordering after the sync and checkpoint probes: memory (OOM at `-j8`) is the primary risk, checkpoint throughput (effective ~11 MiB/s upload for a 1 GiB random-data stream, 34 s download) is second. Ninja incremental correctness is much more plausible now that mtimes survive a round trip exactly, but still needs a real-target test. Disk alone no longer blocks a bounded build.
+
+## 15. Blocker: Google Drive 429 on large streamed uploads
+
+Two full validation runs failed at the same point (`50327791045` was the earlier mtime failure; the source-seed attempts here are `50330257585` and `50334808515`). Both successfully re-synced the tree:
+
+```text
+sync_seconds=655 / 523
+tree_bytes_after_cleanup ~70,538,0xx,xxx (~65.7 GiB)
+file_count_after_cleanup=1014442
+disk after cleanup: 145G, ~56-59G avail
+```
+
+Both then failed while uploading the ~27 GiB source snapshot with:
+
+```text
+ERROR : source-v1.tar.zst.tmp: Post request rcat error:
+googleapi: got HTTP response code 429 ... "your computer or network may be
+sending automated queries"
+```
+
+The 1 GiB synthetic checkpoint probe (`50328574089`) succeeded, so the failure is size/duration dependent: roughly 1 GiB uploads fine, but the 27 GiB stream hits Google's throttling after a couple of minutes. Increasing `--drive-chunk-size` to 64M and `--retries=20 --low-level-retries=20` did not help; the first attempt also had a read-only rclone config mount, which was fixed (config is now mounted writable), but 429 remained.
+
+Consequence: the earlier conclusion that `gpan:` is a viable checkpoint backend for multi-GB objects is no longer supported. The 1 GiB mechanism and mtime preservation are proven, but cloud checkpointing of a real 27 GiB source tree or a large `out/` tree currently fails from the GitHub-hosted runner.
+
+Remaining options (need a decision before any further dispatch):
+
+1. Skip the source snapshot entirely and re-run `repo sync` at the start of each build (~9-11 min, cheap relative to a 4 h build); still need a solution for `out/`.
+2. Try `onedrive:` for checkpoints despite ~3.97 MiB/s (27 GiB ≈ 2 h), or as fallback only.
+3. Split checkpoints into ~1 GiB parts with pauses between uploads, then concatenate on restore; unproven and adds complexity.
+4. Move to a self-hosted runner with local disk and drop cloud checkpointing.
+5. Wait for Google's rate limit to reset and retry, accepting that this may recur on shared GitHub runner IPs.
+
+No further workflow has been dispatched after these two failures.
