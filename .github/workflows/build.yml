@@ -1,0 +1,141 @@
+name: Build LOS20 xpeng (bounded, checkpointed)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_build:
+        description: Actually run bacon (false = restore-only dry run)
+        required: true
+        default: false
+        type: boolean
+      restore_out:
+        description: Restore the previous out checkpoint before building
+        required: true
+        default: true
+        type: boolean
+      resume_run_id:
+        description: Run ID whose out checkpoint to restore (blank = latest manual)
+        required: false
+        default: ''
+      jobs:
+        description: Parallel jobs for m (use 2 or 3 on this runner)
+        required: true
+        default: '2'
+      max_build_minutes:
+        description: Hard timeout for the bacon step
+        required: true
+        default: '240'
+      remote:
+        description: rclone remote for checkpoints
+        required: true
+        default: gpan
+        type: choice
+        options:
+          - gpan
+          - onedrive
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TOOL_RCLONE_VERSION: 1.76.1
+
+jobs:
+  build:
+    name: Bounded LOS20 xpeng build
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install rclone
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/rclone/rclone/releases/download/v${TOOL_RCLONE_VERSION}/rclone-v${TOOL_RCLONE_VERSION}-linux-amd64.zip"
+          curl -fsSLO "https://github.com/rclone/rclone/releases/download/v${TOOL_RCLONE_VERSION}/SHA256SUMS"
+          grep -m1 " rclone-v${TOOL_RCLONE_VERSION}-linux-amd64.zip$" SHA256SUMS | sha256sum -c -
+          unzip -q "rclone-v${TOOL_RCLONE_VERSION}-linux-amd64.zip"
+          install -m 0755 "rclone-v${TOOL_RCLONE_VERSION}-linux-amd64/rclone" "$HOME/.local/bin/rclone"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          rclone version | head -n 3
+
+      - name: Configure rclone from Actions secret
+        env:
+          SECRET_RCLONE_CONFIG: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SECRET_RCLONE_CONFIG:-}" ]; then
+            echo "RCLONE_CONFIG secret is missing or empty"
+            exit 1
+          fi
+          install -d -m 700 "$HOME/.config/rclone"
+          printf '%s\n' "$SECRET_RCLONE_CONFIG" > "$HOME/.config/rclone/rclone.conf"
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+          echo "configured remotes:"
+          rclone listremotes
+
+      - name: Free the runner disk
+        run: |
+          echo "=== before cleanup"; df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/cabal \
+            /opt/hostedtoolcache /usr/share/swift /opt/az /opt/microsoft \
+            /usr/local/aws-cli /usr/local/aws /usr/lib/google-cloud-sdk \
+            /usr/local/share/powershell /usr/share/miniconda /usr/lib/mono \
+            /opt/google/chrome /usr/local/share/boost /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/local/go /usr/share/gradle \
+            /usr/share/doc /usr/share/man /usr/share/info /usr/lib/llvm-* \
+            /opt/pipx /opt/stack
+          sudo docker system prune -af || true
+          sudo apt-get clean || true
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+          echo "=== after cleanup"; df -h /
+
+      - name: Prepare build directories
+        run: |
+          mkdir -p "$RUNNER_TEMP/android" "$RUNNER_TEMP/build-artifacts"
+          docker pull ubuntu:20.04
+
+      - name: Restore source and run bounded build probe
+        env:
+          RUN_BUILD: ${{ inputs.run_build }}
+          RESTORE_OUT: ${{ inputs.restore_out }}
+          RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+          JOBS: ${{ inputs.jobs }}
+          MAX_BUILD_MINUTES: ${{ inputs.max_build_minutes }}
+          RCLONE_REMOTE: ${{ inputs.remote || 'gpan' }}
+          RUN_ID: ${{ inputs.resume_run_id || github.run_id }}
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/scripts:/scripts:ro" \
+            -v "$RUNNER_TEMP/android:/android" \
+            -v "$RUNNER_TEMP/build-artifacts:/artifacts" \
+            -v "$HOME/.config/rclone:/root/.config/rclone:ro" \
+            -v "$HOME/.local/bin/rclone:/usr/local/bin/rclone:ro" \
+            -e RUN_BUILD -e RESTORE_OUT -e JOBS -e MAX_BUILD_MINUTES \
+            -e RCLONE_REMOTE -e RUN_ID \
+            ubuntu:20.04 bash /scripts/build-in-container.sh
+
+      - name: Publish build report
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/build-artifacts/build-report.txt" ]; then
+            cat "$RUNNER_TEMP/build-artifacts/build-report.txt" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "build report missing" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload build report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-report-${{ github.run_number }}
+          path: ${{ runner.temp }}/build-artifacts/build-report.txt
+          if-no-files-found: ignore
+          retention-days: 14

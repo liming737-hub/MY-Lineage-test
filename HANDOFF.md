@@ -77,12 +77,23 @@ Host OS:    Ubuntu 26.04.1 LTS
 After cleanup: about 128G available
 ```
 
-Cloud storage speed **from the GitHub Actions runner**, not from a local machine in China:
+Cloud storage speed **from the GitHub Actions runner**, not from a local machine in China.
 
-| Remote | Upload | Download | Recommendation |
-|---|---:|---:|---|
-| `gpan:` Google Drive | 33.81 MiB/s | 100.29 MiB/s | **Preferred checkpoint backend** |
-| `onedrive:` OneDrive | 6.13 MiB/s | 22.82 MiB/s | Too slow for large frequent checkpoints |
+Latest measurement (run `50127736402`, 64 MiB test file) is authoritative because it reflects current repo/Actions state:
+
+| Remote | Upload | Download | Test size | Recommendation |
+|---|---:|---:|---:|---|
+| `gpan:` Google Drive | 19.18 MiB/s | 19.07 MiB/s | 64 MiB | **Preferred checkpoint backend** |
+| `onedrive:` OneDrive | 3.97 MiB/s | 6.88 MiB/s | 64 MiB | Too slow for large frequent checkpoints |
+
+Earlier baseline from run `50121274046` (256 MiB test file) for reference only:
+
+| Remote | Upload | Download |
+|---|---:|---:|
+| `gpan:` Google Drive | 33.81 MiB/s | 100.29 MiB/s |
+| `onedrive:` OneDrive | 6.13 MiB/s | 22.82 MiB/s |
+
+The download side varies a lot between runs; plan checkpoint timing with the conservative ~19 MiB/s figure, not 100 MiB/s.
 
 Quota checks also succeeded for both remotes:
 
@@ -186,28 +197,37 @@ The sync probe deliberately streams bulk output to `/artifacts/sync-probe.log` a
 
 The first manual sync-probe run (`50122837510`) was accidentally cancelled when a documentation push briefly retriggered the workflow and the concurrency group cancelled the active run. The workflow has since been changed to `workflow_dispatch` only.
 
-Replacement run:
+Replacement run (completed):
 
 ```text
 Run ID: 50127736402
 URL: https://github.com/liming737-hub/MY-Lineage-test/actions/runs/50127736402
 Commit: 7c3a5c7
 Inputs: remote=both, speedtest_size_mb=64, sync_probe=true
+Status: success (18m54s total; repo sync probe step 13m25s)
+Artifact: probe-reports-5 (53.7 KB)
 ```
 
-Next agent should first check that run’s completion status and download its artifacts:
-
-- `probe-results.md`
-- `sync-report.txt`
-- `pinned-manifest.xml`
-- `xpeng-local-manifest.xml`
-- `diagnostics.txt`
-
-Artifact name pattern:
+Measured sync probe results from `sync-report.txt`:
 
 ```text
-probe-reports-<run_number>
+sync_status=ok seconds=503
+tree_bytes_with_repo=104616052065          (~97.4 GiB)
+repo_metadata_bytes=27009553685            (~25.2 GiB)
+file_count_before_cleanup=1058079
+disk_after_sync=size=145G used=117G avail=28G use%=81%
+tree_bytes_after_cleanup=70538019689       (~65.7 GiB)
+file_count_after_cleanup=1014442
+disk_after_cleanup=size=145G used=85G avail=60G use%=59%
+required_files_missing=0
+source_tar_zstd_level1_bytes=29028020921   (~27.0 GiB)
+compress_seconds=219
+sync_probe_complete=yes
 ```
+
+The 8 GiB disk watchdog did **not** trigger: the lowest recorded free space during sync was about 28–32 GiB. `diagnostics.txt` confirms `sync_probe_exit_code=0`. All seven xpeng/sm7325 projects are pinned at the expected revisions in `pinned-manifest.xml`, and all required device/kernel/vendor paths were present.
+
+Artifact files already read: `probe-results.md`, `sync-report.txt`, `pinned-manifest.xml`, `xpeng-local-manifest.xml`, `diagnostics.txt`. Artifact name pattern is `probe-reports-<run_number>`. `sync-probe.log` is removed by the script on exit; its tail survives in `diagnostics.txt`.
 
 ## 8. Recommended next steps
 
@@ -225,7 +245,7 @@ If sync fails, inspect `diagnostics.txt` and the tail of `sync-probe.log` in the
 
 ### Step 2 — Decide checkpoint backend
 
-Use `gpan:` unless new measurements contradict the 33.81/100.29 MiB/s result. Keep `onedrive:` only as fallback.
+Use `gpan:`; it is still clearly faster than `onedrive:` in the latest run (19.18/19.07 vs 3.97/6.88 MiB/s). Plan with the conservative ~19 MiB/s from run `50127736402`, not the older 100 MiB/s download figure: restoring the 27 GiB source snapshot takes about 24 minutes either way at that rate. Keep `onedrive:` only as fallback.
 
 Suggested remote layout:
 
@@ -406,6 +426,16 @@ The infrastructure is no longer theoretical:
 - GitHub runner cleanup leaves about 128 GiB usable.
 - Google Drive is fast enough from the runner to be the preferred checkpoint backend.
 - The LOS20 xpeng source matrix is pinned in `scripts/sync-probe.sh`.
-- The remaining unknowns are source-tree size, `out/` growth, memory pressure, and whether tar+zstd checkpoints restore cleanly enough for ninja to resume.
+- Run `50127736402` resolved the source-tree unknown: 65.7 GiB cleaned tree, 27.0 GiB zstd source snapshot, 60 GiB free after cleanup, no watchdog trip.
+- The remaining unknowns are `out/` growth, memory pressure under a full `bacon`, and whether tar+zstd checkpoints restore cleanly enough for ninja to resume.
 
-Next concrete deliverable: read the sync probe artifact, then implement `build.yml` with source snapshot + streamed `out` checkpoint/resume using `gpan:`.
+Next concrete deliverable: validate the checkpoint round trip with `checkpoint-probe.yml`, then proceed to a bounded `build.yml` run using `gpan:` and `-j2`.
+
+## 14. Checkpoint implementation added after handoff
+
+- `scripts/checkpoint.sh` — shared streaming helpers: `upload-source`, `restore-source`, `upload-out`, `restore-out`. All use `tar | zstd | rclone rcat` and `rclone cat | zstd -d | tar -x`, with `set -euo pipefail`, `.tmp` + `moveto` atomic publish, and no credential output.
+- `scripts/checkpoint-probe.sh` — bounded synthetic round-trip test: builds a 1 GiB tree with fixed mtimes, uploads via the exact checkpoint pipeline, deletes local data, restores, and compares size/mtime manifests. Validates throughput and mtime preservation without a real source sync or build.
+- `.github/workflows/checkpoint-probe.yml` — manual-only workflow wrapping the above; installs checksum-verified rclone, writes the `RCLONE_CONFIG` secret to runner-local config, and never prints it.
+- `.github/workflows/build.yml` — draft for a bounded real build: restore source snapshot, optionally restore an `out` checkpoint, run `m -j2 bacon` under a hard timeout, stream a new `out` checkpoint, and upload final artifacts. **Not to be dispatched until explicitly approved.**
+
+Risk ordering after the sync probe: memory (OOM at `-j8`) is the primary risk, checkpoint throughput (~19 MiB/s means 30–60 min per large `out` checkpoint) is second, ninja incremental correctness after restore is third. Disk alone no longer blocks a bounded build.

@@ -1,0 +1,106 @@
+name: Checkpoint round-trip probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      probe_size_mb:
+        description: Synthetic tree size in MiB
+        required: true
+        default: '1024'
+      remote:
+        description: rclone remote to test
+        required: true
+        default: gpan
+        type: choice
+        options:
+          - gpan
+          - onedrive
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checkpoint-probe-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TOOL_RCLONE_VERSION: 1.76.1
+
+jobs:
+  checkpoint-probe:
+    name: Checkpoint round trip
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ensure zstd is available
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y zstd
+          fi
+          zstd --version | head -n 1
+
+      - name: Install rclone
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/rclone/rclone/releases/download/v${TOOL_RCLONE_VERSION}/rclone-v${TOOL_RCLONE_VERSION}-linux-amd64.zip"
+          curl -fsSLO "https://github.com/rclone/rclone/releases/download/v${TOOL_RCLONE_VERSION}/SHA256SUMS"
+          grep -m1 " rclone-v${TOOL_RCLONE_VERSION}-linux-amd64.zip$" SHA256SUMS | sha256sum -c -
+          unzip -q "rclone-v${TOOL_RCLONE_VERSION}-linux-amd64.zip"
+          install -m 0755 "rclone-v${TOOL_RCLONE_VERSION}-linux-amd64/rclone" "$HOME/.local/bin/rclone"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          rclone version | head -n 3
+
+      - name: Configure rclone from Actions secret
+        env:
+          SECRET_RCLONE_CONFIG: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SECRET_RCLONE_CONFIG:-}" ]; then
+            echo "RCLONE_CONFIG secret is missing or empty"
+            exit 1
+          fi
+          install -d -m 700 "$HOME/.config/rclone"
+          printf '%s\n' "$SECRET_RCLONE_CONFIG" > "$HOME/.config/rclone/rclone.conf"
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+          echo "configured remotes:"
+          rclone listremotes
+
+      - name: Prepare checkpoint directory
+        env:
+          REMOTE_CHOICE: ${{ inputs.remote || 'gpan' }}
+        run: |
+          set -euo pipefail
+          rclone about "$REMOTE_CHOICE:" | head -n 5
+          rclone mkdir "$REMOTE_CHOICE:los20-xpeng-ci/checkpoints"
+          echo "checkpoint directory ready on $REMOTE_CHOICE"
+
+      - name: Run checkpoint round-trip probe
+        env:
+          PROBE_SIZE_MB: ${{ inputs.probe_size_mb || '1024' }}
+          RCLONE_REMOTE: ${{ inputs.remote || 'gpan' }}
+        run: |
+          bash scripts/checkpoint-probe.sh
+
+      - name: Publish probe report
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/checkpoint-probe-report.txt" ]; then
+            cat "$RUNNER_TEMP/checkpoint-probe-report.txt" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "checkpoint probe report missing" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-probe-report-${{ github.run_number }}
+          path: ${{ runner.temp }}/checkpoint-probe-report.txt
+          if-no-files-found: ignore
+          retention-days: 14
