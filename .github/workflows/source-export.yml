@@ -1,0 +1,98 @@
+name: Export LOS20 source to ModelScope
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source-export-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  export:
+    name: Sync and export source snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free the runner disk
+        run: |
+          echo "=== before cleanup"; df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/cabal \
+            /opt/hostedtoolcache /usr/share/swift /opt/az /opt/microsoft \
+            /usr/local/aws-cli /usr/local/aws /usr/lib/google-cloud-sdk \
+            /usr/local/share/powershell /usr/share/miniconda /usr/lib/mono \
+            /opt/google/chrome /usr/local/share/boost /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/local/go /usr/share/gradle \
+            /usr/share/doc /usr/share/man /usr/share/info /usr/lib/llvm-* \
+            /opt/pipx /opt/stack
+          sudo docker system prune -af || true
+          sudo apt-get clean || true
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+          echo "=== after cleanup"; df -h /
+
+      - name: Prepare directories
+        run: |
+          mkdir -p "$RUNNER_TEMP/android" "$RUNNER_TEMP/export-artifacts"
+          docker pull ubuntu:20.04
+
+      - name: Sync and compress source tree
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/scripts/sync-export.sh:/sync-export.sh:ro" \
+            -v "$GITHUB_WORKSPACE/manifests:/manifests:ro" \
+            -v "$RUNNER_TEMP/android:/android" \
+            -v "$RUNNER_TEMP/export-artifacts:/artifacts" \
+            ubuntu:20.04 bash /sync-export.sh
+
+      - name: Install ModelScope SDK
+        run: python3 -m pip install --quiet modelscope
+
+      - name: Upload source snapshot to ModelScope
+        env:
+          MODELSCOPE_TOKEN: ${{ secrets.MODELSCOPE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MODELSCOPE_TOKEN:-}" ]; then
+            echo "MODELSCOPE_TOKEN secret is missing"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os
+          from modelscope.hub.api import HubApi
+          token = os.environ['MODELSCOPE_TOKEN']
+          api = HubApi()
+          api.login(token)
+          api.upload_file(
+              path_or_fileobj=os.path.join(os.environ['RUNNER_TEMP'], 'export-artifacts', 'source-v1.tar.zst'),
+              path_in_repo='source-v1.tar.zst',
+              repo_id='sw5866/los20-xpeng',
+              repo_type='dataset',
+              commit_message='LOS20 xpeng source snapshot',
+              token=token,
+              disable_tqdm=True,
+          )
+          print('source snapshot uploaded to sw5866/los20-xpeng')
+          PY
+
+      - name: Publish export report
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/export-artifacts/sync-export-report.txt" ]; then
+            cat "$RUNNER_TEMP/export-artifacts/sync-export-report.txt" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "sync export report missing" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload export report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-export-report-${{ github.run_number }}
+          path: ${{ runner.temp }}/export-artifacts/sync-export-report.txt
+          if-no-files-found: ignore
+          retention-days: 14
