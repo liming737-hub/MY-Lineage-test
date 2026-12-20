@@ -485,3 +485,88 @@ Remaining options (need a decision before any further dispatch):
 5. Wait for Google's rate limit to reset and retry, accepting that this may recur on shared GitHub runner IPs.
 
 No further workflow has been dispatched after these two failures.
+
+---
+
+## 16. Successful ModelScope build and GitHub Release
+
+The first complete LineageOS 20 `bacon` build for `xpeng` has now succeeded. The successful build did **not** use the draft GitHub Actions `build.yml`; it was built on a ModelScope Notebook instance after the source snapshot was exported there. This avoided the Google Drive HTTP 429 checkpoint blocker described in section 15.
+
+### Build environment and result
+
+```text
+Build host: ModelScope Notebook container
+Container limit: 8 CPU cores, about 28-30 GiB RAM, no swap
+Build OS: Ubuntu 22.04
+Lunch target: lineage_xpeng-userdebug
+Final command mode: bacon, primarily JOBS=8
+Final result: build_rc=0
+Final incremental ninja progress: 1897/1897
+Final incremental build time: 1667 seconds
+```
+
+The first full build was interrupted shortly before completion by the ModelScope single-instance hard time limit, but a clean `out/` checkpoint had been saved. After rebooting the instance, the source tree and checkpoint were restored and the remaining approximately 1-2% of ninja work completed incrementally. This validates the checkpoint/resume design in a real build, not only in the synthetic probe.
+
+### Required snapshot fixes discovered during the build
+
+The exported source snapshot was buildable only after two small corrections:
+
+1. Two Windows SDK prebuilt files had to be restored because Soong validates module inputs even for Linux builds:
+
+   ```text
+   prebuilts/sdk/tools/windows/lld-bin/lld.exe
+   prebuilts/sdk/tools/windows/lld-bin/libwinpthread-1.dll
+   ```
+
+   They were restored from AOSP `platform/prebuilts/sdk.git`, tag `android-13.0.0_r75`. They are not committed here because `lld.exe` is about 40 MiB and because the files are upstream binaries.
+
+2. `vendor/lineage/config/Android.mk` originally tried to execute `.repo/repo/repo manifest` to generate `build-manifest.xml`. The exported source snapshot intentionally has no `.repo`, so that step failed. The file was patched to emit a minimal valid XML manifest when `.repo` is absent.
+
+A reference copy of the patched make file is now stored in this repository at:
+
+```text
+patches/vendor/lineage/config/Android.mk
+```
+
+### Published release
+
+GitHub Release:
+
+```text
+https://github.com/liming737-hub/MY-Lineage-test/releases/tag/lineage-20.0-20261220-xpeng
+```
+
+Release assets:
+
+```text
+lineage-20.0-20261220-UNOFFICIAL-xpeng.zip    1,210,073,272 bytes
+lineage-20.0-20261220-xpeng-images.zip       1,497,966,055 bytes
+SHA256SUMS-20261220.txt
+SHA256SUMS-release-assets.txt
+```
+
+Primary SHA256 values:
+
+```text
+9febdd35f789e3676cf38a47a03344c8bca9f9930b895ffa6d1ef7cbf7aa5514  lineage-20.0-20261220-UNOFFICIAL-xpeng.zip
+31ce0664b18a67e5da1fa1725d743ae005481a0d527525d3232d4caec02c0b99  lineage-20.0-20261220-xpeng-images.zip
+```
+
+Validation performed before/after upload:
+
+- main ROM zip passed `unzip -t`;
+- packaged images zip passed `unzip -t`;
+- all four GitHub assets reached `uploaded` state;
+- GitHub asset sizes matched the local files exactly;
+- the small checksum asset was downloaded again and compared successfully.
+
+### Current hardware status
+
+No successful device installation or boot has been documented yet. The release should therefore still be treated as an unverified test build even though the compile and packaging steps completed successfully. The images package contains a blank `userdata.img`; flashing it erases user data.
+
+### Remaining next steps
+
+1. Confirm required stock firmware on the target device before flashing.
+2. Choose and document a safe installation path for the exact device variant.
+3. Test boot, recovery, touchscreen, display, modem, audio, camera, fingerprint, Wi-Fi, mobile data, and charging.
+4. Only after hardware validation, consider whether further builds should be automated or whether the GitHub Actions workflow should be redesigned around storage that does not hit the Google Drive 429 limit.
